@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <limits>
 
 // Quad ADSR (Warrior Audio Labs): four independent ADSR envelopes, every
 // stage of every envelope CV-controllable (own CV jack + attenuverter),
@@ -36,6 +37,8 @@ struct QuadADSR : Module {
 		ENV2_LOOP_PARAM, ENV2_A_PARAM, ENV2_A_ATTEN_PARAM, ENV2_D_PARAM, ENV2_D_ATTEN_PARAM, ENV2_S_PARAM, ENV2_S_ATTEN_PARAM, ENV2_R_PARAM, ENV2_R_ATTEN_PARAM,
 		ENV3_LOOP_PARAM, ENV3_A_PARAM, ENV3_A_ATTEN_PARAM, ENV3_D_PARAM, ENV3_D_ATTEN_PARAM, ENV3_S_PARAM, ENV3_S_ATTEN_PARAM, ENV3_R_PARAM, ENV3_R_ATTEN_PARAM,
 		ENV4_LOOP_PARAM, ENV4_A_PARAM, ENV4_A_ATTEN_PARAM, ENV4_D_PARAM, ENV4_D_ATTEN_PARAM, ENV4_S_PARAM, ENV4_S_ATTEN_PARAM, ENV4_R_PARAM, ENV4_R_ATTEN_PARAM,
+		SELECTED_ENV_PARAM,
+		EDIT_LOOP_PARAM, EDIT_A_PARAM, EDIT_A_ATTEN_PARAM, EDIT_D_PARAM, EDIT_D_ATTEN_PARAM, EDIT_S_PARAM, EDIT_S_ATTEN_PARAM, EDIT_R_PARAM, EDIT_R_ATTEN_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -66,12 +69,35 @@ struct QuadADSR : Module {
 	// process() so the quantities speak effective values under CV.
 	float effFrac[4][4];
 
+	// Focused-lane editor storage (redesign 2026-12-19)
+	int selectedEnv = 0;
+	int lastSelectedEnv = -1;
+	float stLoop[4] = {0.f,0.f,0.f,0.f};
+	float stA[4] = {0.25f,0.25f,0.25f,0.25f};
+	float stAAtten[4] = {1.f,1.f,1.f,1.f};
+	float stD[4] = {0.575257f,0.575257f,0.575257f,0.575257f};
+	float stDAtten[4] = {1.f,1.f,1.f,1.f};
+	float stS[4] = {0.7f,0.7f,0.7f,0.7f};
+	float stSAtten[4] = {1.f,1.f,1.f,1.f};
+	float stR[4] = {0.619280f,0.619280f,0.619280f,0.619280f};
+	float stRAtten[4] = {1.f,1.f,1.f,1.f};
+	float lastEditLoop=std::numeric_limits<float>::quiet_NaN();
+	float lastEditA=std::numeric_limits<float>::quiet_NaN();
+	float lastEditAAtten=std::numeric_limits<float>::quiet_NaN();
+	float lastEditD=std::numeric_limits<float>::quiet_NaN();
+	float lastEditDAtten=std::numeric_limits<float>::quiet_NaN();
+	float lastEditS=std::numeric_limits<float>::quiet_NaN();
+	float lastEditSAtten=std::numeric_limits<float>::quiet_NaN();
+	float lastEditR=std::numeric_limits<float>::quiet_NaN();
+	float lastEditRAtten=std::numeric_limits<float>::quiet_NaN();
+
 	struct TimeQuantity : ParamQuantity {
 		int env = 0;
 		int stage = 0; // 0 A, 1 D, 3 R
 		float effSeconds() {
 			auto* m = dynamic_cast<QuadADSR*>(module);
-			float f = m ? m->effFrac[env][stage] : getValue();
+			int e = (env >= 0) ? env : (m ? m->selectedEnv : 0);
+			float f = m ? m->effFrac[e][stage] : getValue();
 			return qaFracTime(f);
 		}
 		std::string getDisplayValueString() override {
@@ -92,7 +118,8 @@ struct QuadADSR : Module {
 		int env = 0;
 		float effLevel() {
 			auto* m = dynamic_cast<QuadADSR*>(module);
-			return m ? m->effFrac[env][2] : getValue();
+			int e = (env >= 0) ? env : (m ? m->selectedEnv : 0);
+			return m ? m->effFrac[e][2] : getValue();
 		}
 		std::string getDisplayValueString() override {
 			return string::f("%.0f%%", (double) std::round(qaClamp01(effLevel()) * 100.f));
@@ -209,6 +236,22 @@ struct QuadADSR : Module {
 		configParam<AttenQuantity>(ENV4_R_ATTEN_PARAM, -1.f, 1.f, 1.f, "Envelope 4 Release CV Amount");
 		configInput(ENV4_R_CV_INPUT, "Envelope 4 Release CV Input");
 		configOutput(ENV4_OUTPUT, "Envelope 4 Output");
+
+		// Focused editor (selected envelope)
+		configSwitch(SELECTED_ENV_PARAM, 0.f, 3.f, 0.f, "Selected Envelope", {"Envelope 1", "Envelope 2", "Envelope 3", "Envelope 4"});
+		configSwitch(EDIT_LOOP_PARAM, 0.f, 1.f, 0.f, "Loop", {"Off", "On"});
+		configParam<TimeQuantity>(EDIT_A_PARAM, 0.f, 1.f, 0.250000f, "Attack");
+		if (auto* q = dynamic_cast<TimeQuantity*>(getParamQuantity(EDIT_A_PARAM))) { q->env = -1; q->stage = 0; }
+		configParam<AttenQuantity>(EDIT_A_ATTEN_PARAM, -1.f, 1.f, 1.f, "Attack CV Amount");
+		configParam<TimeQuantity>(EDIT_D_PARAM, 0.f, 1.f, 0.575257f, "Decay");
+		if (auto* q = dynamic_cast<TimeQuantity*>(getParamQuantity(EDIT_D_PARAM))) { q->env = -1; q->stage = 1; }
+		configParam<AttenQuantity>(EDIT_D_ATTEN_PARAM, -1.f, 1.f, 1.f, "Decay CV Amount");
+		configParam<SustainQuantity>(EDIT_S_PARAM, 0.f, 1.f, 0.7f, "Sustain");
+		if (auto* q = dynamic_cast<SustainQuantity*>(getParamQuantity(EDIT_S_PARAM))) q->env = -1;
+		configParam<AttenQuantity>(EDIT_S_ATTEN_PARAM, -1.f, 1.f, 1.f, "Sustain CV Amount");
+		configParam<TimeQuantity>(EDIT_R_PARAM, 0.f, 1.f, 0.619280f, "Release");
+		if (auto* q = dynamic_cast<TimeQuantity*>(getParamQuantity(EDIT_R_PARAM))) { q->env = -1; q->stage = 3; }
+		configParam<AttenQuantity>(EDIT_R_ATTEN_PARAM, -1.f, 1.f, 1.f, "Release CV Amount");
 	}
 
 	static float segCoeff(float sec, float sr) {
@@ -221,30 +264,112 @@ struct QuadADSR : Module {
 
 	void onReset() override {
 		Module::onReset();
-		for (int e = 0; e < 4; e++) env[e].reset();
+		for (int e = 0; e < 4; e++) {
+			env[e].reset();
+			stLoop[e]=0.f; stA[e]=0.25f; stAAtten[e]=1.f; stD[e]=0.575257f; stDAtten[e]=1.f; stS[e]=0.7f; stSAtten[e]=1.f; stR[e]=0.619280f; stRAtten[e]=1.f;
+		}
 		resetEffDefaults();
+		selectedEnv = 0; lastSelectedEnv = -1;
+		params[SELECTED_ENV_PARAM].setValue(0.f);
+		params[EDIT_LOOP_PARAM].setValue(0.f);
+		params[EDIT_A_PARAM].setValue(stA[0]); params[EDIT_A_ATTEN_PARAM].setValue(stAAtten[0]);
+		params[EDIT_D_PARAM].setValue(stD[0]); params[EDIT_D_ATTEN_PARAM].setValue(stDAtten[0]);
+		params[EDIT_S_PARAM].setValue(stS[0]); params[EDIT_S_ATTEN_PARAM].setValue(stSAtten[0]);
+		params[EDIT_R_PARAM].setValue(stR[0]); params[EDIT_R_ATTEN_PARAM].setValue(stRAtten[0]);
+		lastEditLoop=0.f; lastEditA=stA[0]; lastEditAAtten=1.f; lastEditD=stD[0]; lastEditDAtten=1.f; lastEditS=stS[0]; lastEditSAtten=1.f; lastEditR=stR[0]; lastEditRAtten=1.f;
+	}
+
+	void syncFocusedEditor() {
+		int sel = (int)std::round(params[SELECTED_ENV_PARAM].getValue());
+		sel = sel < 0 ? 0 : (sel > 3 ? 3 : sel);
+		if (sel != lastSelectedEnv) {
+			selectedEnv = sel;
+			params[EDIT_LOOP_PARAM].setValue(stLoop[sel]);
+			params[EDIT_A_PARAM].setValue(stA[sel]); params[EDIT_A_ATTEN_PARAM].setValue(stAAtten[sel]);
+			params[EDIT_D_PARAM].setValue(stD[sel]); params[EDIT_D_ATTEN_PARAM].setValue(stDAtten[sel]);
+			params[EDIT_S_PARAM].setValue(stS[sel]); params[EDIT_S_ATTEN_PARAM].setValue(stSAtten[sel]);
+			params[EDIT_R_PARAM].setValue(stR[sel]); params[EDIT_R_ATTEN_PARAM].setValue(stRAtten[sel]);
+			lastSelectedEnv = sel;
+			lastEditLoop=stLoop[sel]; lastEditA=stA[sel]; lastEditAAtten=stAAtten[sel]; lastEditD=stD[sel]; lastEditDAtten=stDAtten[sel]; lastEditS=stS[sel]; lastEditSAtten=stSAtten[sel]; lastEditR=stR[sel]; lastEditRAtten=stRAtten[sel];
+			return;
+		}
+		selectedEnv = sel;
+		auto syncF = [&](int pid, float& last, float& dst, float lo, float hi) {
+			float v = qaSan(params[pid].getValue());
+			v = v < lo ? lo : (v > hi ? hi : v);
+			if (!std::isfinite(last) || v != last) { dst = v; last = v; }
+		};
+		syncF(EDIT_LOOP_PARAM,lastEditLoop,stLoop[sel],0.f,1.f);
+		syncF(EDIT_A_PARAM,lastEditA,stA[sel],0.f,1.f); syncF(EDIT_A_ATTEN_PARAM,lastEditAAtten,stAAtten[sel],-1.f,1.f);
+		syncF(EDIT_D_PARAM,lastEditD,stD[sel],0.f,1.f); syncF(EDIT_D_ATTEN_PARAM,lastEditDAtten,stDAtten[sel],-1.f,1.f);
+		syncF(EDIT_S_PARAM,lastEditS,stS[sel],0.f,1.f); syncF(EDIT_S_ATTEN_PARAM,lastEditSAtten,stSAtten[sel],-1.f,1.f);
+		syncF(EDIT_R_PARAM,lastEditR,stR[sel],0.f,1.f); syncF(EDIT_R_ATTEN_PARAM,lastEditRAtten,stRAtten[sel],-1.f,1.f);
+	}
+
+	json_t* dataToJson() override {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "selectedEnv", json_integer(selectedEnv));
+		auto arr = [&](const char* name, float* vals) {
+			json_t* a = json_array();
+			for (int e = 0; e < 4; e++) json_array_append_new(a, json_real(vals[e]));
+			json_object_set_new(rootJ, name, a);
+		};
+		arr("loop", stLoop); arr("a", stA); arr("aAtten", stAAtten); arr("d", stD); arr("dAtten", stDAtten); arr("s", stS); arr("sAtten", stSAtten); arr("r", stR); arr("rAtten", stRAtten);
+		return rootJ;
+	}
+
+	void dataFromJson(json_t* rootJ) override {
+		if (!rootJ) return;
+		auto getA = [&](const char* name, float* vals, float lo, float hi, bool fromLegacy, int (*legacyId)(int), float def) {
+			json_t* a = json_object_get(rootJ, name);
+			for (int e = 0; e < 4; e++) {
+				float v = def;
+				if (a && json_is_array(a)) {
+					json_t* it = json_array_get(a, e);
+					if (it && json_is_number(it)) v = (float)json_number_value(it);
+					else if (fromLegacy) v = params[legacyId(e)].getValue();
+				} else if (fromLegacy) {
+					v = params[legacyId(e)].getValue();
+				}
+				vals[e] = v < lo ? lo : (v > hi ? hi : v);
+			}
+		};
+		getA("loop", stLoop, 0.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_LOOP_PARAM,ENV2_LOOP_PARAM,ENV3_LOOP_PARAM,ENV4_LOOP_PARAM}; return ids[e]; }, 0.f);
+		getA("a", stA, 0.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_A_PARAM,ENV2_A_PARAM,ENV3_A_PARAM,ENV4_A_PARAM}; return ids[e]; }, 0.25f);
+		getA("aAtten", stAAtten, -1.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_A_ATTEN_PARAM,ENV2_A_ATTEN_PARAM,ENV3_A_ATTEN_PARAM,ENV4_A_ATTEN_PARAM}; return ids[e]; }, 1.f);
+		getA("d", stD, 0.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_D_PARAM,ENV2_D_PARAM,ENV3_D_PARAM,ENV4_D_PARAM}; return ids[e]; }, 0.575257f);
+		getA("dAtten", stDAtten, -1.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_D_ATTEN_PARAM,ENV2_D_ATTEN_PARAM,ENV3_D_ATTEN_PARAM,ENV4_D_ATTEN_PARAM}; return ids[e]; }, 1.f);
+		getA("s", stS, 0.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_S_PARAM,ENV2_S_PARAM,ENV3_S_PARAM,ENV4_S_PARAM}; return ids[e]; }, 0.7f);
+		getA("sAtten", stSAtten, -1.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_S_ATTEN_PARAM,ENV2_S_ATTEN_PARAM,ENV3_S_ATTEN_PARAM,ENV4_S_ATTEN_PARAM}; return ids[e]; }, 1.f);
+		getA("r", stR, 0.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_R_PARAM,ENV2_R_PARAM,ENV3_R_PARAM,ENV4_R_PARAM}; return ids[e]; }, 0.619280f);
+		getA("rAtten", stRAtten, -1.f, 1.f, true, [](int e){ static const int ids[4]={ENV1_R_ATTEN_PARAM,ENV2_R_ATTEN_PARAM,ENV3_R_ATTEN_PARAM,ENV4_R_ATTEN_PARAM}; return ids[e]; }, 1.f);
+		json_t* sc = json_object_get(rootJ, "selectedEnv");
+		if (sc && json_is_number(sc)) selectedEnv = (int)json_integer_value(sc);
+		selectedEnv = selectedEnv < 0 ? 0 : (selectedEnv > 3 ? 3 : selectedEnv);
+		params[SELECTED_ENV_PARAM].setValue((float)selectedEnv);
+		lastSelectedEnv = -1;
 	}
 
 	void process(const ProcessArgs& args) override {
 		float sr = args.sampleRate > 0.f ? args.sampleRate : 44100.f;
-		static const int loopIds[4] = {ENV1_LOOP_PARAM, ENV2_LOOP_PARAM, ENV3_LOOP_PARAM, ENV4_LOOP_PARAM};
 		static const int gateIds[4] = {ENV1_GATE_INPUT, ENV2_GATE_INPUT, ENV3_GATE_INPUT, ENV4_GATE_INPUT};
 		static const int outIds[4] = {ENV1_OUTPUT, ENV2_OUTPUT, ENV3_OUTPUT, ENV4_OUTPUT};
-		static const int knobIds[4][4] = {{ENV1_A_PARAM, ENV1_D_PARAM, ENV1_S_PARAM, ENV1_R_PARAM}, {ENV2_A_PARAM, ENV2_D_PARAM, ENV2_S_PARAM, ENV2_R_PARAM}, {ENV3_A_PARAM, ENV3_D_PARAM, ENV3_S_PARAM, ENV3_R_PARAM}, {ENV4_A_PARAM, ENV4_D_PARAM, ENV4_S_PARAM, ENV4_R_PARAM}};
-		static const int attenIds[4][4] = {{ENV1_A_ATTEN_PARAM, ENV1_D_ATTEN_PARAM, ENV1_S_ATTEN_PARAM, ENV1_R_ATTEN_PARAM}, {ENV2_A_ATTEN_PARAM, ENV2_D_ATTEN_PARAM, ENV2_S_ATTEN_PARAM, ENV2_R_ATTEN_PARAM}, {ENV3_A_ATTEN_PARAM, ENV3_D_ATTEN_PARAM, ENV3_S_ATTEN_PARAM, ENV3_R_ATTEN_PARAM}, {ENV4_A_ATTEN_PARAM, ENV4_D_ATTEN_PARAM, ENV4_S_ATTEN_PARAM, ENV4_R_ATTEN_PARAM}};
 		static const int cvIds[4][4] = {{ENV1_A_CV_INPUT, ENV1_D_CV_INPUT, ENV1_S_CV_INPUT, ENV1_R_CV_INPUT}, {ENV2_A_CV_INPUT, ENV2_D_CV_INPUT, ENV2_S_CV_INPUT, ENV2_R_CV_INPUT}, {ENV3_A_CV_INPUT, ENV3_D_CV_INPUT, ENV3_S_CV_INPUT, ENV3_R_CV_INPUT}, {ENV4_A_CV_INPUT, ENV4_D_CV_INPUT, ENV4_S_CV_INPUT, ENV4_R_CV_INPUT}};
+		syncFocusedEditor();
 		for (int e = 0; e < 4; e++) {
 			EnvState& st = env[e];
 			float gateV = qaSan(inputs[gateIds[e]].getVoltage());
 			bool gateRise = st.gateTrig.process(gateV);
 			bool gateHigh = st.gateTrig.isHigh();
-			bool loopOn = params[loopIds[e]].getValue() > 0.5f;
+			bool loopOn = stLoop[e] > 0.5f;
 
+			float knobVals[4] = {stA[e], stD[e], stS[e], stR[e]};
+			float attenVals[4] = {stAAtten[e], stDAtten[e], stSAtten[e], stRAtten[e]};
 			float sec[4] = {0.001f, 0.001f, 0.f, 0.001f};
 			float sustain = 0.f;
 			for (int s = 0; s < 4; s++) {
-				float knob = qaSan(params[knobIds[e][s]].getValue());
-				float attn = qaSan(params[attenIds[e][s]].getValue());
+				float knob = qaSan(knobVals[s]);
+				float attn = qaSan(attenVals[s]);
 				attn = attn < -1.f ? -1.f : (attn > 1.f ? 1.f : attn);
 				float cv = inputs[cvIds[e][s]].isConnected() ? qaSan(inputs[cvIds[e][s]].getVoltage()) : 0.f;
 				cv = cv < -5.f ? -5.f : (cv > 5.f ? 5.f : cv);
@@ -318,71 +443,52 @@ struct QuadADSRWidget : ModuleWidget {
 	QuadADSRWidget(QuadADSR* module) {
 		setModule(module);
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/QuadADSR.svg")));
+
 		addChild(createWidget<ScrewSilver>(Vec(RACK_GRID_WIDTH, 0)));
 		addChild(createWidget<ScrewSilver>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
-		addChild(createWidget<ScrewSilver>(Vec(RACK_GRID_WIDTH, box.size.y - RACK_GRID_WIDTH)));
-		addChild(createWidget<ScrewSilver>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, box.size.y - RACK_GRID_WIDTH)));
+		addChild(createWidget<ScrewSilver>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+		addChild(createWidget<ScrewSilver>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
 
-		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 70.f), module, QuadADSR::ENV1_GATE_INPUT));
-		addParam(createParamCentered<CKSS>(Vec(65.f, 70.f), module, QuadADSR::ENV1_LOOP_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(110.f, 70.f), module, QuadADSR::ENV1_A_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(140.f, 70.f), module, QuadADSR::ENV1_A_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(170.f, 70.f), module, QuadADSR::ENV1_A_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(230.f, 70.f), module, QuadADSR::ENV1_D_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(260.f, 70.f), module, QuadADSR::ENV1_D_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(290.f, 70.f), module, QuadADSR::ENV1_D_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(350.f, 70.f), module, QuadADSR::ENV1_S_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(380.f, 70.f), module, QuadADSR::ENV1_S_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(410.f, 70.f), module, QuadADSR::ENV1_S_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(470.f, 70.f), module, QuadADSR::ENV1_R_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(500.f, 70.f), module, QuadADSR::ENV1_R_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(530.f, 70.f), module, QuadADSR::ENV1_R_ATTEN_PARAM));
-		addOutput(createOutputCentered<PJ301MPort>(Vec(600.f, 70.f), module, QuadADSR::ENV1_OUTPUT));
-		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 152.f), module, QuadADSR::ENV2_GATE_INPUT));
-		addParam(createParamCentered<CKSS>(Vec(65.f, 152.f), module, QuadADSR::ENV2_LOOP_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(110.f, 152.f), module, QuadADSR::ENV2_A_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(140.f, 152.f), module, QuadADSR::ENV2_A_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(170.f, 152.f), module, QuadADSR::ENV2_A_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(230.f, 152.f), module, QuadADSR::ENV2_D_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(260.f, 152.f), module, QuadADSR::ENV2_D_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(290.f, 152.f), module, QuadADSR::ENV2_D_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(350.f, 152.f), module, QuadADSR::ENV2_S_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(380.f, 152.f), module, QuadADSR::ENV2_S_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(410.f, 152.f), module, QuadADSR::ENV2_S_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(470.f, 152.f), module, QuadADSR::ENV2_R_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(500.f, 152.f), module, QuadADSR::ENV2_R_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(530.f, 152.f), module, QuadADSR::ENV2_R_ATTEN_PARAM));
-		addOutput(createOutputCentered<PJ301MPort>(Vec(600.f, 152.f), module, QuadADSR::ENV2_OUTPUT));
-		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 234.f), module, QuadADSR::ENV3_GATE_INPUT));
-		addParam(createParamCentered<CKSS>(Vec(65.f, 234.f), module, QuadADSR::ENV3_LOOP_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(110.f, 234.f), module, QuadADSR::ENV3_A_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(140.f, 234.f), module, QuadADSR::ENV3_A_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(170.f, 234.f), module, QuadADSR::ENV3_A_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(230.f, 234.f), module, QuadADSR::ENV3_D_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(260.f, 234.f), module, QuadADSR::ENV3_D_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(290.f, 234.f), module, QuadADSR::ENV3_D_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(350.f, 234.f), module, QuadADSR::ENV3_S_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(380.f, 234.f), module, QuadADSR::ENV3_S_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(410.f, 234.f), module, QuadADSR::ENV3_S_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(470.f, 234.f), module, QuadADSR::ENV3_R_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(500.f, 234.f), module, QuadADSR::ENV3_R_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(530.f, 234.f), module, QuadADSR::ENV3_R_ATTEN_PARAM));
-		addOutput(createOutputCentered<PJ301MPort>(Vec(600.f, 234.f), module, QuadADSR::ENV3_OUTPUT));
-		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 316.f), module, QuadADSR::ENV4_GATE_INPUT));
-		addParam(createParamCentered<CKSS>(Vec(65.f, 316.f), module, QuadADSR::ENV4_LOOP_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(110.f, 316.f), module, QuadADSR::ENV4_A_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(140.f, 316.f), module, QuadADSR::ENV4_A_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(170.f, 316.f), module, QuadADSR::ENV4_A_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(230.f, 316.f), module, QuadADSR::ENV4_D_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(260.f, 316.f), module, QuadADSR::ENV4_D_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(290.f, 316.f), module, QuadADSR::ENV4_D_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(350.f, 316.f), module, QuadADSR::ENV4_S_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(380.f, 316.f), module, QuadADSR::ENV4_S_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(410.f, 316.f), module, QuadADSR::ENV4_S_ATTEN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(470.f, 316.f), module, QuadADSR::ENV4_R_PARAM));
-		addInput(createInputCentered<PJ301MPort>(Vec(500.f, 316.f), module, QuadADSR::ENV4_R_CV_INPUT));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(530.f, 316.f), module, QuadADSR::ENV4_R_ATTEN_PARAM));
-		addOutput(createOutputCentered<PJ301MPort>(Vec(600.f, 316.f), module, QuadADSR::ENV4_OUTPUT));
+		// Focused editor (selected envelope)
+		addParam(createParamCentered<RoundBlackSnapKnob>(Vec(30.f, 42.f), module, QuadADSR::SELECTED_ENV_PARAM));
+		addParam(createParamCentered<CKSS>(Vec(80.f, 42.f), module, QuadADSR::EDIT_LOOP_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(130.f, 42.f), module, QuadADSR::EDIT_A_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(180.f, 42.f), module, QuadADSR::EDIT_A_ATTEN_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(230.f, 42.f), module, QuadADSR::EDIT_D_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(280.f, 42.f), module, QuadADSR::EDIT_D_ATTEN_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(330.f, 42.f), module, QuadADSR::EDIT_S_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(380.f, 42.f), module, QuadADSR::EDIT_S_ATTEN_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(430.f, 42.f), module, QuadADSR::EDIT_R_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(480.f, 42.f), module, QuadADSR::EDIT_R_ATTEN_PARAM));
+
+		// Per-envelope patch points (all visible)
+		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 110.f), module, QuadADSR::ENV1_GATE_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(130.f, 110.f), module, QuadADSR::ENV1_A_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(230.f, 110.f), module, QuadADSR::ENV1_D_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(330.f, 110.f), module, QuadADSR::ENV1_S_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(430.f, 110.f), module, QuadADSR::ENV1_R_CV_INPUT));
+		addOutput(createOutputCentered<PJ301MPort>(Vec(530.f, 110.f), module, QuadADSR::ENV1_OUTPUT));
+
+		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 180.f), module, QuadADSR::ENV2_GATE_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(130.f, 180.f), module, QuadADSR::ENV2_A_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(230.f, 180.f), module, QuadADSR::ENV2_D_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(330.f, 180.f), module, QuadADSR::ENV2_S_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(430.f, 180.f), module, QuadADSR::ENV2_R_CV_INPUT));
+		addOutput(createOutputCentered<PJ301MPort>(Vec(530.f, 180.f), module, QuadADSR::ENV2_OUTPUT));
+
+		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 250.f), module, QuadADSR::ENV3_GATE_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(130.f, 250.f), module, QuadADSR::ENV3_A_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(230.f, 250.f), module, QuadADSR::ENV3_D_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(330.f, 250.f), module, QuadADSR::ENV3_S_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(430.f, 250.f), module, QuadADSR::ENV3_R_CV_INPUT));
+		addOutput(createOutputCentered<PJ301MPort>(Vec(530.f, 250.f), module, QuadADSR::ENV3_OUTPUT));
+
+		addInput(createInputCentered<PJ301MPort>(Vec(30.f, 320.f), module, QuadADSR::ENV4_GATE_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(130.f, 320.f), module, QuadADSR::ENV4_A_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(230.f, 320.f), module, QuadADSR::ENV4_D_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(330.f, 320.f), module, QuadADSR::ENV4_S_CV_INPUT));
+		addInput(createInputCentered<PJ301MPort>(Vec(430.f, 320.f), module, QuadADSR::ENV4_R_CV_INPUT));
+		addOutput(createOutputCentered<PJ301MPort>(Vec(530.f, 320.f), module, QuadADSR::ENV4_OUTPUT));
 	}
 };
 
